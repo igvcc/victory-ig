@@ -1,136 +1,135 @@
 # victory-ig
 
-Fork [VIctory-NVIDIA-RT](https://github.com/Kemerd/VIctory-NVIDIA-RT), który sam jest forkiem
-[VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA): warstwa, która uruchamia kod konsolowego
-tytułu (Xbox Series) na PC i podmienia jego grafikę (D3D12.X → D3D12) oraz interfejsy systemowe.
+A fork of [VIctory-NVIDIA-RT](https://github.com/Kemerd/VIctory-NVIDIA-RT), which is itself a fork of
+[VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA): a layer that runs an Xbox Series title's own
+machine code on a PC and stands in for its graphics (D3D12.X → D3D12) and system interfaces.
 
-Ten fork jest strojony i mierzony na jednym komputerze: **Ryzen 9 5900X (12 rdzeni, 2 CCD), GeForce RTX 3070
-8 GB, Windows 11**. Wszystkie liczby poniżej pochodzą z logów uruchomień na tym sprzęcie
-(`%LOCALAPPDATA%\victory\logs`), z linii statystyk, które warstwa wypisuje co ok. 5 s. Liczby z innych
-komputerów są w [docs/findings.md](docs/findings.md).
+This fork is tuned and measured on one PC: **Ryzen 9 5900X (12 cores, 2 CCDs), GeForce RTX 3070 8 GB,
+Windows 11**. Every figure below comes from run logs on that machine (`%LOCALAPPDATA%\victory\logs`), from the
+statistics lines the layer writes about every 5 s. Figures from other PCs are in [docs/findings.md](docs/findings.md).
 
-Repozytorium nie zawiera niczego z gry. Potrzebujesz własnej kopii tytułu. Zasady: [docs/asset-policy.md](docs/asset-policy.md).
+Nothing from the game is in this repository. You need your own copy of the title. The rules:
+[docs/asset-policy.md](docs/asset-policy.md).
 
-## Szybki start
+## Quick start
 
-1. Zbuduj: `cargo build --release -p victory` (szczegóły niżej).
-2. Połóż `victory.exe` i `PLAY.cmd` obok własnego `game_scarlett_master.exe`.
-3. Uruchom `PLAY.cmd`; `PLAY.cmd last` powtarza ostatni wybór bez pytań.
+1. Build: `cargo build --release -p victory` (details below).
+2. Put `victory.exe` and `PLAY.cmd` next to your own `game_scarlett_master.exe`.
+3. Run `PLAY.cmd`; `PLAY.cmd last` repeats the last choices without asking.
 
-`PLAY.cmd` robi trzy rzeczy, których samo `victory.exe play` nie robi. Przy ręcznym starcie podaj je sam, bo inaczej
-dostaniesz czarny ekran (zmierzone niżej):
+`PLAY.cmd` does three things that `victory.exe play` alone does not. When starting by hand, pass them yourself,
+or you get a black screen (measured below):
 
-- zawsze `--set VICTORY_PIPELINE_SAMPLER_TABLE=1`,
-- jawne `--rt <preset>` (domyślne `--rt` nie jest `off`),
-- usuwa z pliku menu F1 wpisy, które należą do launchera (`RT_PRESET`, `FULLSCREEN`, `MENU_DLSS` …).
+- always `--set VICTORY_PIPELINE_SAMPLER_TABLE=1`,
+- an explicit `--rt <preset>` (the default `--rt` is not `off`),
+- it removes from the F1 menu's file the entries the launcher owns (`RT_PRESET`, `FULLSCREEN`, `MENU_DLSS`, …).
 
-Odpowiednik `PLAY.cmd` dla profilu Series S, 1080p→1440p, DLSS Quality, bez RT:
+What `PLAY.cmd` runs for the Series S profile, 1080p → 1440p, DLSS Quality, no RT:
 
 ```powershell
 victory.exe play game_scarlett_master.exe --series-s --res 1080to1440 --dlss quality --fps 1000 --rt off --upscaler auto --no-framegen-ready --set VICTORY_HDR=0 --set VICTORY_REFLEX=on --set VICTORY_FULLSCREEN=0 --set VICTORY_PIPELINE_SAMPLER_TABLE=1 --fast
 ```
 
-## Co jest w tym forku
+## What this fork has
 
-Funkcje z VIctory-NVIDIA-RT i z niezacommitowanej pracy nad nim, zebrane tutaj:
+Features of VIctory-NVIDIA-RT and of the uncommitted work on it, gathered here:
 
-- **Presety ray tracingu** `VICTORY_RT_PRESET` = `off`, `ultra_low`, `low`, `medium`, `high`, `ultra` (`--rt`, menu F1
-  na żywo). Preset włącza natywne RT i budowanie BVH (`VICTORY_RT_NATIVE`, `VICTORY_BVH_BUILDER`) i dostosowuje
-  limit VRAM dla kart 8 GB.
-- **Upscaler** `VICTORY_UPSCALER` = `auto`, `dlss`, `lanczos`, `off`: wywołania FidelityFX tytułu idą do DLSS
-  (Streamline) albo do własnego compute upscalera Lanczos-2; `off` zostawia FSR tytułu. Wyostrzanie CAS
-  (`VICTORY_SHARPEN`) i Clarity (`VICTORY_CLARITY`) zmieniane na żywo w F1.
-- **Menu F1** w grze: RT, upscaler, wyostrzanie, przełączniki wydajności, pełny ekran bez zawieszania okna.
-- **Pady PlayStation:** DualSense i DualShock 4 (`gameinput/dualsense.rs`, `dualshock.rs`, `sony.rs`).
-- **Podział wątków na dwa CCD** Ryzena (`VICTORY_CCD_SPLIT`): wątki tłumaczenia list na jednym CCD, wątek wysyłający
-  i jego pomocnicy na drugim.
-- Zestaw przełączników CPU włączanych przez `--fast` (`VICTORY_FAST_REFRESH`, `VICTORY_WATCH_COALESCE`,
-  `VICTORY_CARD_STEPS_FAST`, `VICTORY_INCREMENTAL_SWEEP`, `VICTORY_CACHE_RAW_VIEWS`, …); każdy opisany w kodzie tam,
-  gdzie jest czytany.
+- **Ray tracing presets** `VICTORY_RT_PRESET` = `off`, `ultra_low`, `low`, `medium`, `high`, `ultra` (`--rt`, live in
+  the F1 menu). A preset turns on native RT and the BVH builder (`VICTORY_RT_NATIVE`, `VICTORY_BVH_BUILDER`) and
+  adjusts the VRAM limit for 8 GB cards.
+- **Upscaler** `VICTORY_UPSCALER` = `auto`, `dlss`, `lanczos`, `off`: the title's FidelityFX calls go to DLSS
+  (Streamline) or to our own Lanczos-2 compute upscaler; `off` leaves the title's FSR. CAS sharpening
+  (`VICTORY_SHARPEN`) and Clarity (`VICTORY_CLARITY`) change live in F1.
+- **The F1 menu** in game: RT, upscaler, sharpening, performance switches, fullscreen without the window hanging.
+- **PlayStation pads:** DualSense and DualShock 4 (`gameinput/dualsense.rs`, `dualshock.rs`, `sony.rs`).
+- **Threads split over the Ryzen's two CCDs** (`VICTORY_CCD_SPLIT`): list translation on one CCD, the submitting
+  thread and its helpers on the other.
+- A set of CPU switches turned on by `--fast` (`VICTORY_FAST_REFRESH`, `VICTORY_WATCH_COALESCE`,
+  `VICTORY_CARD_STEPS_FAST`, `VICTORY_INCREMENTAL_SWEEP`, `VICTORY_CACHE_RAW_VIEWS`, …); each is described in the code
+  where it is read.
 
-## Co nowego w victory-ig
+## What is new in victory-ig
 
-### Aktualizacja z VIctory-NVIDIA (28.11.2026)
+### The update from VIctory-NVIDIA (2026-11-28)
 
-Baza forka to upstream `9341f43` (27.11). Od tamtej pory upstream ma 345 commitów (+40 tys. linii w 149 plikach).
-Pliki dobierane ręcznie, jeden po drugim:
+The fork's base is upstream `9341f43` (2026-11-27). Upstream has 345 commits since (+40k lines in 149 files).
+Files were chosen by hand, one by one:
 
-| Wzięte z upstreamu | Zostało z forka | Nie wzięte |
+| Taken from upstream | Kept from the fork | Not taken |
 |---|---|---|
-| HLE: DSP audio (splot mono: telefony, TV, pogłos), zapisy gry, `xmem`, `kernel`, `xasync`, `xstore`, `xg` | rdzeń `victory-gpu` (`host`, `draw`, `shadow`, `descriptor`, `resource`, `menu`, `cores`, `pool`, `streamline` …): ok. 270 kolizji w tych samych liniach | pady PS z upstreamu (`playstation.rs`): fork ma własne |
-| loader (`prepare`, `write_sites`), formaty tekstur 189–191, konfiguracja, `victory-game` | `victory-shader` w całości: wersja upstreamu w połączeniu z forkiem psuła tłumaczenie ok. 1100 shaderów (czarny ekran) | mysz i klawiatura upstreamu (`mnk.rs`, `bindings.ini`): fork ma własne przypisania |
-| `sampler.rs`: samplery anizotropowe z point mipami jak samplery statyczne | `main.rs` / `build.rs`: własny mechanizm `agility` dla D3D12 | AMD FSR 3 frame gen, MFG Unlocker, `get-d3d12.ps1`: wymagają ich launchera |
-| dokumentacja (RTX 5070 Ti, 5080, 5090 D, Linux/Proton, pamięć Windows) | `copystat`, `bink`, `runtime`, `warm`: wołają rdzeń upstreamu | workflowy moderacji z `.github` |
+| HLE: audio DSP (mono convolutions: phone calls, TVs, reverb), saves, `xmem`, `kernel`, `xasync`, `xstore`, `xg` | the `victory-gpu` core (`host`, `draw`, `shadow`, `descriptor`, `resource`, `menu`, `cores`, `pool`, `streamline` …): about 270 collisions on the same lines | upstream's PS pads (`playstation.rs`): the fork has its own |
+| loader (`prepare`, `write_sites`), texture formats 189–191, config, `victory-game` | all of `victory-shader`: upstream's version combined with the fork broke the translation of about 1,100 shaders (black screen) | upstream's mouse and keyboard (`mnk.rs`, `bindings.ini`): the fork has its own key bindings |
+| `sampler.rs`: anisotropic heap samplers keep point mips, as static samplers do | `main.rs` / `build.rs`: the fork's own `agility` mechanism for D3D12 | AMD FSR 3 frame generation, MFG Unlocker, `get-d3d12.ps1`: they need upstream's launcher |
+| documentation (RTX 5070 Ti, 5080, 5090 D, Linux/Proton, Windows memory) | `copystat`, `bink`, `runtime`, `warm`: they call upstream's core | the moderation workflows in `.github` |
 
-Stan po aktualizacji: workspace kompiluje się we wszystkich wariantach (zwykły, testy, `diagnostics`),
-`cargo xtask policy` przechodzi (308 plików), 996 testów przechodzi poza zestawem shaderowym, który wymaga karty.
-Kilka testów `watch` i `shadow` bywa niestabilnych w równoległym przebiegu (wspólny stan globalny), pojedynczo
-przechodzą; tak było już przed aktualizacją.
+After the update the workspace builds in every variant (plain, tests, `diagnostics`), `cargo xtask policy` passes
+(308 files), and 996 tests pass outside the shader suite, which needs the card. A few `watch` and `shadow` tests can
+fail in a parallel run (shared global state) and pass on their own; that was so before the update too.
 
-### Nowe przełączniki (domyślnie wyłączone, bez nich zachowanie jak wcześniej)
+### New switches (off by default; without them nothing changes)
 
-| Przełącznik | Co robi | Zmierzone na 5900X + 3070 |
+| Switch | What it does | Measured on 5900X + 3070 |
 |---|---|---|
-| `VICTORY_SHARDED_STAMPS=1` | Znaczniki „nic nowego” w kopiach pamięci tytułu liczone osobno dla każdego bloku 64 KiB, zamiast jednej epoki dla całej pamięci | Trafienia bez blokady: 0 → 264 na klatkę; fps 17,7 → 18,0 (w granicach szumu) |
-| `VICTORY_ALLOCATOR=mimalloc` | Alokator procesu: mimalloc zamiast sterty Windows (wybór przed `main`, ze środowiska) | Wątek wysyłający 66,0 → 63,8 ms; fps bez zmian (14,7 / 13,0, inna scena) |
+| `VICTORY_SHARDED_STAMPS=1` | The "nothing new" stamps of the title memory copies are kept per 64 KiB block, instead of one epoch for all memory | Answers without a lock: 0 → 264 a frame; fps 17.7 → 18.0 (within noise) |
+| `VICTORY_ALLOCATOR=mimalloc` | The process's allocator: mimalloc instead of Windows' heap (chosen before `main`, from the environment) | Submitting thread 66.0 → 63.8 ms; fps unchanged (14.7 / 13.0, another scene) |
 
-Nowe linie statystyk przy `VICTORY_REFRESH_SPLIT=1` (włącza je `--fast`):
+New statistics lines with `VICTORY_REFRESH_SPLIT=1` (`--fast` turns it on):
 
-- `'nothing new' checks by the way they were answered`: jak rozstrzygane są sprawdzenia kopii bez zmian.
-- `refreshes of watched memory`: gdzie idzie czas odświeżeń (pytanie o zapisy, przejście po stronach, kopia).
+- `'nothing new' checks by the way they were answered`: how the checks of unchanged copies are decided.
+- `refreshes of watched memory`: where the refreshes' time goes (asking what was written, walking pages, copying).
 
-## Pomiary na Ryzen 9 5900X + RTX 3070 8 GB
+## Measurements on a Ryzen 9 5900X + RTX 3070 8 GB
 
-Profil Series S, 1080p → 1440p, DLSS Quality, okno, bez RT, `--fast`. Średnie z 12 linii po ok. 5 s, gra
-bez ruchu po wczytaniu zapisu.
+Series S profile, 1080p → 1440p, DLSS Quality, windowed, no RT, `--fast`. Averages of 12 lines of about 5 s each,
+the game standing still after loading a save.
 
-| Scena | fps (średnia / mediana) | Klatka | Wątek wysyłający | Karta zajęta |
+| Scene | fps (mean / median) | Frame | Submitting thread | Card busy |
 |---|---|---|---|---|
-| Wnętrze domu | 17,7 / 17,8 | 56 ms | 52 ms | ok. 74 % |
-| Na zewnątrz, noc | 14,7 / 15,3 | 69 ms | 66 ms | ok. 70 % |
-| Ekrany startowe | 60 (limit odświeżania) | 16,7 ms | – | – |
+| Inside a house | 17.7 / 17.8 | 56 ms | 52 ms | about 74 % |
+| Outside, at night | 14.7 / 15.3 | 69 ms | 66 ms | about 70 % |
+| Start screens | 60 (refresh limit) | 16.7 ms | – | – |
 
-**Klatkę trzyma wątek wysyłający, nie karta.** Karta czeka za nim 16–26 ms na klatkę. Obniżanie rozdzielczości nie
-pomaga. Rozkład czasu tego wątku we wnętrzu (ok. 53 ms):
+**The frame is held by the submitting thread, not by the card.** The card waits behind it 16–26 ms a frame, and
+lowering the resolution does not help. Where that thread's time goes inside the house (about 53 ms):
 
-| Część | ms na klatkę |
+| Part | ms a frame |
 |---|---|
-| Kroki list, w tym rundy odświeżeń kopii | 30 (odświeżenia: 18–21) |
-| Pytania jądra o zapisy (write watch) | 7,6–8,3 |
-| Kopie w pamięci karty | 6,2–6,7 |
-| Planowanie kroków na karcie | 5,4–6,2 |
+| The lists' steps, including the refresh flushes of copies | 30 (refreshes: 18–21) |
+| Asking the kernel what was written (write watch) | 7.6–8.3 |
+| Copies in the card's memory | 6.2–6.7 |
+| Planning steps done on the card | 5.4–6.2 |
 
-Odświeżenia w szczegółach (wszystkie wątki razem, na klatkę): ok. 930 odświeżeń pamięci obserwowanej, z tego
-ok. 330 zakresów ≥ 1 MiB; **55–70 ms to samo pytanie, co zostało zapisane**, a 28–33 ms przejście po stronach
-i kopia (ok. 45–60 MB). Ok. 5 600 sprawdzeń „nic nowego” kosztuje 11–14 ms. To jest następny cel.
+The refreshes in detail (all threads together, a frame): about 930 refreshes of watched memory, about 330 of them
+ranges of 1 MiB or more; **55–70 ms is the asking itself, what was written**, and 28–33 ms walking the pages and
+copying (about 45–60 MB). About 5,600 "nothing new" checks cost 11–14 ms. That is the next target.
 
-Próby, które nie przyspieszyły, z liczbami, żeby nikt nie powtarzał ich w ciemno:
+What was tried and did not speed things up, with the numbers, so nobody repeats it blind:
 
-| Próba | Wynik |
+| Attempt | Result |
 |---|---|
-| Duże odświeżenia (≥ 1 MiB) po rundzie, rozdzielane na wątki | rundy 25,0 → 6,1 ms, ale +33–41 ms odłożonej pracy; wątek wysyłający 77 → 82 ms. Wycofane |
-| mimalloc | −2,2 ms wątku wysyłającego, fps bez zmian |
-| Znaczniki per blok | +264 trafienia na klatkę, fps bez zmian; ok. 4 100 sprawdzeń trafia na stronę zakresu zajętą częściowo, której nie wolno oznaczyć |
+| Long refreshes (1 MiB or more) done after their flush, spread over the threads | flushes 25.0 → 6.1 ms, but +33–41 ms of work left for after; submitting thread 77 → 82 ms. Reverted |
+| mimalloc | −2.2 ms of the submitting thread, fps unchanged |
+| Per-block stamps | +264 hits a frame, fps unchanged; about 4,100 checks meet a page the range holds only in part, which may not be stamped |
 
-## Znane problemy (z logów na tym sprzęcie)
+## Known problems (from logs on this hardware)
 
-- **Czarny ekran bez `VICTORY_PIPELINE_SAMPLER_TABLE=1`.** Ok. 1050 pipeline'ów z wbudowanymi samplerami omija
-  bibliotekę pipeline'ów: sterownik tworzy je od zera w każdym uruchomieniu (średnio 1,3 s, najdłużej 17,8 s), a w
-  świecie powstaje ok. 20 na minutę. Do tego czasu ok. 1300 rysowań na klatkę odpada. `PLAY.cmd` ustawia go zawsze.
-- **Cache przez dowiązanie (junction) na inny dysk.** Gdy `%LOCALAPPDATA%\victory\cache` jest dowiązaniem, Windows
-  odrzucał tworzenie nowych plików w trybie `CREATE_NEW` („plik już istnieje”), a każdy nowy shader kończył się
-  niepowodzeniem tłumaczenia. Obejście: `VICTORY_CACHE_DIR` wprost na docelowy folder.
-- **8 GB VRAM to mało.** Przy RT i długiej grze użycie przekraczało budżet (7934 MB przy 7001 MB): DLSS zgłaszał
-  „out of VRAM”, a raz D3D12 skończyło się `E_OUTOFMEMORY` i wyjściem gry.
-- **Pula dynamicznych slotów widoków** potrafi się skończyć (tytuł chce ok. 1,25 mln widoków przy limicie 1 mln).
-  Wtedy warstwa czeka na kartę przy każdym braku slotu i klatka się wydłuża.
-- **Twarze:** przy domyślnym `VICTORY_LEAVE_OUT` jeden z pominiętych przebiegów to przenoszenie siatek twarzy
-  (`PLAY_FACES_FIX.cmd` z upstreamu go nie pomija). Na zrzutach postacie miały świecące oczy.
-- Rzadka awaria samego tytułu przy wczytywaniu (zapis pod adres zerowy); następne uruchomienie przechodzi.
+- **Black screen without `VICTORY_PIPELINE_SAMPLER_TABLE=1`.** About 1,050 pipelines with static samplers bypass the
+  pipeline library: the driver makes them from scratch on every run (1.3 s on average, 17.8 s at most), and in the
+  world about 20 a minute get made. Until then about 1,300 draws a frame are dropped. `PLAY.cmd` always sets it.
+- **The cache behind a junction to another drive.** With `%LOCALAPPDATA%\victory\cache` a junction, Windows refused to
+  make new files with `CREATE_NEW` ("the file already exists"), and every new shader failed to translate. Workaround:
+  `VICTORY_CACHE_DIR` set straight to the target folder.
+- **8 GB of VRAM is little.** With RT and long play the use went over the budget (7,934 MB against 7,001 MB): DLSS
+  reported "out of VRAM", and once D3D12 ended in `E_OUTOFMEMORY` and the game quit.
+- **The pool of dynamic view slots** can run out (the title asks for about 1.25 million views, the limit is 1 million).
+  The layer then waits for the card at every missing slot and the frame grows longer.
+- **Faces:** with the default `VICTORY_LEAVE_OUT`, one of the passes left out is the facial mesh relocation
+  (upstream's `PLAY_FACES_FIX.cmd` does not leave it out). In screenshots the characters had glowing eyes.
+- A rare crash of the title itself while loading (a write to address zero); the next start goes through.
 
-## Budowanie
+## Building
 
-Wymagania: Rust (wersja z `rust-toolchain.toml`), MSVC, Windows 10/11.
+Needed: Rust (the version in `rust-toolchain.toml`), MSVC, Windows 10/11.
 
 ```powershell
 cargo build --release -p victory
@@ -138,21 +137,21 @@ cargo xtask policy
 cargo test --workspace --no-fail-fast
 ```
 
-Wariant z cechą `diagnostics` (zrzuty klatek, oś czasu, liczniki alokacji):
+The variant with the `diagnostics` feature (frame captures, timeline, allocation counters):
 `cargo build --profile diag -p victory --features diagnostics`.
 
-Nie buduj do `target\release`, gdy gra działa z tego pliku: system trzyma plik i build kończy się
-„Odmowa dostępu”. Użyj osobnego `CARGO_TARGET_DIR`.
+Do not build into `target\release` while the game runs from that file: Windows holds the file and the build ends in
+"Access is denied". Use another `CARGO_TARGET_DIR`.
 
-Zasady pracy nad kodem: [AGENTS.md](AGENTS.md). Architektura: [docs/architecture.md](docs/architecture.md).
-Poprzednie README: [VIctory-NVIDIA-RT](docs/README-nvidia-rt.md), [foxhound](docs/README-foxhound.md),
+Rules for working on the code: [AGENTS.md](AGENTS.md). Architecture: [docs/architecture.md](docs/architecture.md).
+Earlier READMEs: [VIctory-NVIDIA-RT](docs/README-nvidia-rt.md), [foxhound](docs/README-foxhound.md),
 [fxceless](docs/README-fxceless.md).
 
-## Autorzy i licencja
+## Credits and licence
 
-Zbudowane na pracy [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) i jego współtwórców oraz
-[VIctory-NVIDIA-RT](https://github.com/Kemerd/VIctory-NVIDIA-RT). Pełna lista podziękowań jest w poprzednim
-README ([docs/README-nvidia-rt.md](docs/README-nvidia-rt.md)).
+Built on the work of [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) and its contributors and of
+[VIctory-NVIDIA-RT](https://github.com/Kemerd/VIctory-NVIDIA-RT). The full list of thanks is in the earlier README
+([docs/README-nvidia-rt.md](docs/README-nvidia-rt.md)).
 
-GPL-3.0-or-later, jak projekty, z których powstał. Zobacz [LICENSE](LICENSE). Jedyny plik, którego licencja nie
-obejmuje, jest wymieniony w [docs/asset-policy.md](docs/asset-policy.md).
+GPL-3.0-or-later, as the projects it comes from. See [LICENSE](LICENSE). The one file the licence does not cover is
+named in [docs/asset-policy.md](docs/asset-policy.md).
