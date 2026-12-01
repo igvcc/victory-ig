@@ -287,7 +287,7 @@ endlocal
 exit /b 0
 
 :fast
-set "ARGS=!ARGS! --fast"
+set "ARGS=!ARGS! --fast --set VICTORY_LIST_VIEWS_KEEP=1 --set VICTORY_DYNAMIC_KEEP_LIST=1"
 exit /b 0
 
 :show

@@ -21,6 +21,32 @@ const CONSTANT_KIND: u32 = 1;
 const PLACED_KIND: u32 = 2;
 const PLACED_ADDRESS_BITS: u32 = 40;
 
+/// Monotonic epoch bumped whenever a `Shadow` or `HostTexture` is created or
+/// dropped, so [`ListViews`] (`VICTORY_LIST_VIEWS_KEEP=1`) can keep cached
+/// descriptors across command lists while nothing underlying them changed.
+static VIEW_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn bump_view_epoch() {
+    VIEW_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+/// `VICTORY_LIST_VIEWS_KEEP=1` (off by default): keeps [`ListViews`] cached
+/// descriptors across command lists as long as `VIEW_EPOCH` has not moved and
+/// the thread-local heap has room, resetting only per-list `ready`/`tabled`.
+pub(crate) fn list_views_keep() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LIST_VIEWS_KEEP").is_some_and(|v| v == "1"))
+}
+
+/// `VICTORY_DYNAMIC_KEEP_LIST=1` (off by default): for dynamic slots filled via
+/// [`HostHeap::make_listed_in`] (`index >= self.count`), keeps each unique
+/// `ID3D12Resource` once per `HostList` (`HostList::keep_once`) instead of
+/// locking `self.kept[index]` and retiring per slot.
+pub(crate) fn dynamic_keep_list() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_DYNAMIC_KEEP_LIST").is_some_and(|v| v == "1"))
+}
+
 thread_local! {
     /// Thread-local cache of immutable placed-view shapes (`shape_idx -> Shape`),
     /// avoiding `VIEWS` read-lock acquisition on every placed texture/buffer view lookup.
@@ -3727,23 +3753,51 @@ impl HostHeap {
     /// ([`ListViews`]). What is known of the record in this recording;
     /// `None` (the slot is not made): not a view kept so.
     pub(crate) fn make_listed(&self, recording: u64, words: [u32; 3], index: u32) -> Option<Listed> {
+        self.make_listed_in(None, recording, words, index)
+    }
+
+    /// [`Self::make_listed`], keeping dynamic-slot resources on `list` when
+    /// `VICTORY_DYNAMIC_KEEP_LIST=1` is active.
+    pub(crate) fn make_listed_in(
+        &self,
+        list: Option<&crate::host::HostList>,
+        recording: u64,
+        words: [u32; 3],
+        index: u32,
+    ) -> Option<Listed> {
         if self.sampler {
             return None;
         }
+        let keep_across = list_views_keep();
+        let epoch = if keep_across {
+            VIEW_EPOCH.load(Ordering::Acquire)
+        } else {
+            0
+        };
         LIST_VIEWS.with(|views| {
             let mut views = views.borrow_mut();
             if views.is_none() {
                 *views = Some(ListViews::new()?);
             }
             let views = views.as_mut()?;
-            if views.recording != recording {
+            if keep_across {
+                if views.epoch != epoch {
+                    views.epoch = epoch;
+                    views.made.clear();
+                }
+                views.recording = recording;
+            } else if views.recording != recording {
                 views.recording = recording;
                 views.made.clear();
             }
             let twins = self.twins.get(index as usize).is_some();
             if !views.made.contains_key(&words) {
+                let mut at = 2 * views.made.len() as u32;
+                if keep_across && at >= ListViews::SLOTS {
+                    views.made.clear();
+                    at = 0;
+                }
                 let view = view_at_cached(words[1], words[2])?;
-                let at = 2 * views.made.len() as u32;
                 // (A constant buffer's bytes are copied for each draw.)
                 if at >= ListViews::SLOTS || matches!(view, View::Constant(..)) {
                     return None;
@@ -3757,19 +3811,51 @@ impl HostHeap {
                     ready: (0, 0, false),
                     tabled: None,
                 };
-                views.made.insert(words, ListView { view, at, twin, stride_word, kept, listed });
+                views.made.insert(
+                    words,
+                    ListView {
+                        recording,
+                        kept_recording: 0,
+                        view,
+                        at,
+                        twin,
+                        stride_word,
+                        kept,
+                        listed,
+                        resolved: None,
+                    },
+                );
             }
-            let made = &views.made[&words];
-            self.copy_from(index, views.slot(made.at));
-            if made.twin && twins {
-                self.copy_from(self.raw + index, views.slot(made.at + 1));
+            let dynamic_keep = index >= self.count && dynamic_keep_list() && list.is_some();
+            let (at, twin, stride_word, kept, listed) = {
+                let made = views.made.get_mut(&words)?;
+                if keep_across && made.recording != recording {
+                    made.recording = recording;
+                    made.listed.ready = (0, 0, false);
+                    made.listed.tabled = None;
+                }
+                if dynamic_keep && made.kept_recording != recording {
+                    made.kept_recording = recording;
+                    if let (Some(list), Some(res)) = (list, &made.kept) {
+                        // Pass `&ID3D12Resource` directly once per recording without cloning COM refs.
+                        list.keep_once(res);
+                    }
+                }
+                let kept = if dynamic_keep { None } else { made.kept.clone() };
+                (made.at, made.twin, made.stride_word, kept, made.listed)
+            };
+            self.copy_from(index, views.slot(at));
+            if twin && twins {
+                self.copy_from(self.raw + index, views.slot(at + 1));
                 self.twins[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
             } else {
                 self.clear_twin(index);
             }
-            self.write_stride(index, made.stride_word);
-            self.keep(index, made.kept.clone());
-            Some(made.listed)
+            self.write_stride(index, stride_word);
+            if !dynamic_keep {
+                self.keep_ref(index, kept.as_ref());
+            }
+            Some(listed)
         })
     }
 
@@ -3818,6 +3904,7 @@ impl HostHeap {
     /// The raw twin of slot `index` is a null view again.
     fn clear_twin(&self, index: u32) {
         if let Some(made) = self.twins.get(index as usize)
+            && made.load(std::sync::atomic::Ordering::Relaxed)
             && made.swap(false, std::sync::atomic::Ordering::Relaxed)
         {
             null_buffer_view(self.at(self.raw + index));
@@ -3841,6 +3928,24 @@ impl HostHeap {
         };
         // A running submission may still read the old resource through
         // this slot.
+        if let Some(old) = old {
+            crate::host::retire_resource(old);
+        }
+    }
+
+    /// [`Self::keep`], cloning `resource` only if the slot's pointer changed.
+    fn keep_ref(&self, index: u32, resource: Option<&ID3D12Resource>) {
+        let Some(slot) = self.kept.get(index as usize) else {
+            return;
+        };
+        let old = {
+            use windows::core::Interface;
+            let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().map(Interface::as_raw) == resource.map(Interface::as_raw) {
+                return;
+            }
+            std::mem::replace(&mut *slot, resource.cloned())
+        };
         if let Some(old) = old {
             crate::host::retire_resource(old);
         }
@@ -7262,7 +7367,16 @@ pub(crate) struct Listed {
     pub(crate) tabled: Option<(u32, bool)>,
 }
 
+type ResolvedListed = (
+    View,
+    Option<View>,
+    Option<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+);
+
 struct ListView {
+    recording: u64,
+    /// Recording in which `kept` was already handed to `HostList::keep_once`.
+    kept_recording: u64,
     view: View,
     /// Its descriptor's slot in [`ListViews`]; its raw twin's is the next.
     at: u32,
@@ -7270,6 +7384,8 @@ struct ListView {
     stride_word: u32,
     kept: Kept,
     listed: Listed,
+    /// `(placed_texture, buffer_copy)` cached for this `VIEW_EPOCH` (`VICTORY_LIST_VIEWS_KEEP=1`).
+    resolved: Option<(Option<View>, Option<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>)>,
 }
 
 /// The descriptors a thread made for one recording of a list, by the record
@@ -7284,6 +7400,7 @@ struct ListView {
 /// copies its descriptor.
 struct ListViews {
     recording: u64,
+    epoch: u64,
     heap: ID3D12DescriptorHeap,
     step: usize,
     start: usize,
@@ -7307,7 +7424,14 @@ impl ListViews {
                 .ok()?;
             let step = host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
             let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
-            Some(ListViews { recording: 0, heap, step, start, made: Default::default() })
+            Some(ListViews {
+                recording: 0,
+                epoch: 0,
+                heap,
+                step,
+                start,
+                made: Default::default(),
+            })
         }
     }
 
@@ -7327,6 +7451,23 @@ pub(crate) fn listed_view(recording: u64, words: [u32; 3]) -> Option<View> {
         let views = views.borrow();
         let views = views.as_ref().filter(|v| v.recording == recording)?;
         views.made.get(&words).map(|m| m.view.clone())
+    })
+}
+
+/// The view `words` plus its epoch-invariant `(placed_texture, buffer_copy)`
+/// resolution for `VICTORY_LIST_VIEWS_KEEP=1`.
+pub(crate) fn listed_readable(recording: u64, words: [u32; 3]) -> Option<ResolvedListed> {
+    LIST_VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        let views = views.as_mut().filter(|v| v.recording == recording)?;
+        let made = views.made.get_mut(&words)?;
+        if made.resolved.is_none() {
+            let placed = placed_texture(&made.view);
+            let copy = buffer_copy(placed.as_ref().unwrap_or(&made.view));
+            made.resolved = Some((placed, copy));
+        }
+        let (placed, copy) = made.resolved.as_ref()?;
+        Some((made.view.clone(), placed.clone(), copy.clone()))
     })
 }
 

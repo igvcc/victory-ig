@@ -2602,6 +2602,9 @@ struct Deferred {
     /// descriptor heaps): the title may release its objects before it
     /// submits the list.
     kept: Vec<windows::core::IUnknown>,
+    /// Raw interface pointers already pushed to `kept` via [`HostList::keep_once`],
+    /// so repeated dynamic descriptor slots in the same list add-ref once.
+    kept_ptrs: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// The pipelines [`HostList::bind_pipeline`] kept, by address.
     bound: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Buffer ranges refreshed since the last title copy (host copy,
@@ -8752,6 +8755,17 @@ impl HostList {
     pub(crate) fn keep(&self, object: &impl Interface) {
         if let Ok(object) = object.cast::<windows::core::IUnknown>() {
             self.deferred().kept.push(object);
+        }
+    }
+
+    /// Keeps `object` alive until the list is reset, deduplicating by raw
+    /// interface pointer within this list's current recording.
+    pub(crate) fn keep_once(&self, object: &impl Interface) {
+        let mut d = self.deferred();
+        if d.kept_ptrs.insert(object.as_raw() as usize)
+            && let Ok(object) = object.cast::<windows::core::IUnknown>()
+        {
+            d.kept.push(object);
         }
     }
 

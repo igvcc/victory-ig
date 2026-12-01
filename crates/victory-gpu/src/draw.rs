@@ -5206,7 +5206,7 @@ impl State {
                 // and nothing more if nothing changed in the list since.
                 if list_views
                     && let Some(words) = crate::descriptor::record_at(table + u64::from(k) * 32)
-                    && let Some(mut listed) = host.make_listed(recording, words, index)
+                    && let Some(mut listed) = host.make_listed_in(Some(list), recording, words, index)
                 {
                     let kind = group
                         .entry(k)
@@ -5221,6 +5221,20 @@ impl State {
                         {
                             if listed.ready.2 {
                                 TESTED_DEPTH.set((tested.0, true));
+                            }
+                        } else if crate::descriptor::host::list_views_keep()
+                            && let Some((view, placed, copy)) =
+                                crate::descriptor::host::listed_readable(recording, words)
+                        {
+                            let _ = crate::residency::take_staging_deferred();
+                            TESTED_DEPTH.set((tested.0, false));
+                            readable_resolved(list, kind, &view, placed.as_ref(), copy.as_ref());
+                            let depth = TESTED_DEPTH.get().1;
+                            TESTED_DEPTH.set((tested.0, tested.1 || depth));
+                            if kind == ResourceType::Srv
+                                && !crate::residency::take_staging_deferred()
+                            {
+                                listed.ready = (list.epoch(), tested.0, depth);
                             }
                         } else if let Some(view) =
                             crate::descriptor::host::listed_view(recording, words)
@@ -6597,25 +6611,36 @@ impl RecordHash {
 }
 
 fn readable(list: &HostList, kind: ResourceType, view: &View) {
-    const UNORDERED_ACCESS: u32 = 0x8;
     let placed = crate::descriptor::host::placed_texture(view);
-    let view = placed.as_ref().unwrap_or(view);
+    let copy = crate::descriptor::host::buffer_copy(placed.as_ref().unwrap_or(view));
+    readable_resolved(list, kind, view, placed.as_ref(), copy.as_ref());
+}
+
+fn readable_resolved(
+    list: &HostList,
+    kind: ResourceType,
+    orig_view: &View,
+    placed: Option<&View>,
+    buf_copy: Option<&(std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+) {
+    const UNORDERED_ACCESS: u32 = 0x8;
+    let view = placed.unwrap_or(orig_view);
     // Buffer views read title memory: their range is copied at submission;
     // what shaders write through unordered access goes back to it after.
-    if let Some((shadow, address, len)) = crate::descriptor::host::buffer_copy(view) {
-        shadow.refresh(list, address, len);
+    if let Some((shadow, address, len)) = buf_copy {
+        shadow.refresh(list, *address, *len);
         if kind == ResourceType::Uav {
             // A shader that cannot store to buffers leaves the range as
             // the title has it: nothing to find afterwards.
             if STORES.get() || !write_skip() {
                 #[cfg(feature = "diagnostics")]
-                crate::host::wide_write(address, len, 0);
-                shadow.gpu_writes(list, address, len);
+                crate::host::wide_write(*address, *len, 0);
+                shadow.gpu_writes(list, *address, *len);
             } else {
                 #[cfg(feature = "diagnostics")]
                 {
                     crate::copystat::add(crate::copystat::C::GpuWritesLeftOut, 1);
-                    crate::copystat::add(crate::copystat::C::GpuWritesLeftOutBytes, len);
+                    crate::copystat::add(crate::copystat::C::GpuWritesLeftOutBytes, *len);
                 }
             }
         }
@@ -6634,7 +6659,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
                 // (A texture the title writes: no target, depth or unordered
                 // access, `crate::texture::title_written`.)
                 // Of a texture the title placed, the levels the view shows.
-                let first = match (&placed, view) {
+                let first = match (placed, view) {
                     (Some(_), View::Shader(_, Some(desc))) => crate::resource::first_mip(desc),
                     _ => 0,
                 };

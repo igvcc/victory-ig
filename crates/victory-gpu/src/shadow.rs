@@ -3273,6 +3273,7 @@ static LIVE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Ato
 
 impl Drop for Shadow {
     fn drop(&mut self) {
+        crate::descriptor::host::bump_view_epoch();
         if self.place.is_some() {
             // Never counted with the copies (`Shadow::placed`).
             crate::inplace::gone(self.window, self.len);
@@ -3852,6 +3853,7 @@ impl Shadow {
     }
 
     fn new_with_fast(buffer: ID3D12Resource, data: *mut u8, gpu: u64, start: u64, len: u64, fast: bool) -> Shadow {
+        crate::descriptor::host::bump_view_epoch();
         let pages = (start + len).div_ceil(PAGE as u64) - start / PAGE as u64;
         LIVE[0].fetch_add(1, Ordering::Relaxed);
         LIVE[1].fetch_add(len, Ordering::Relaxed);
@@ -6016,6 +6018,9 @@ pub(crate) fn in_place_let_go(at: u64, len: u64) -> u64 {
                 gone.extend(entry.shadow.take());
             }
         }
+    }
+    if !gone.is_empty() {
+        crate::descriptor::host::bump_view_epoch();
     }
     let n = gone.len() as u64;
     for shadow in gone {
